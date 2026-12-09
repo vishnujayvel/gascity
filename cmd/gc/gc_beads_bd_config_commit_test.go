@@ -76,6 +76,7 @@ func configCommitHarness(t *testing.T, key, value string) string {
 		"is_retryable_error",
 		"server_sql_retry",
 		"valid_sql_name",
+		"valid_beads_prefix",
 		"valid_custom_types_value",
 		"validate_bd_runtime_config_value",
 		"ensure_bd_runtime_config_value",
@@ -243,6 +244,88 @@ func TestEnsureBdRuntimeConfigValueReportsCommitFailure(t *testing.T) {
 	}
 }
 
+// TestEnsureBdRuntimeConfigValueWritesDottedPrefix covers gc rig add --adopt
+// of a bd store whose issue prefix contains a dot (#9175): bd accepts such a
+// prefix, so the runtime config write must too.
+func TestEnsureBdRuntimeConfigValueWritesDottedPrefix(t *testing.T) {
+	_, queries := runEnsureConfigValue(t, "issue_prefix", "acme.dev")
+	joined := strings.Join(queries, "\n")
+	if !strings.Contains(joined, "VALUES ('issue_prefix', 'acme.dev')") {
+		t.Fatalf("expected the dotted prefix to be written; queries:\n%s", joined)
+	}
+}
+
+// TestBeadsPrefixValidationAdmitsDotsOnly pins the prefix validator: a dot is
+// accepted because a prefix only reaches SQL as a single-quoted value, while
+// quotes, backticks, whitespace and separators stay refused, and database
+// names keep the stricter valid_sql_name.
+func TestBeadsPrefixValidationAdmitsDotsOnly(t *testing.T) {
+	root := repoRootForLint(t)
+	scriptBytes, err := os.ReadFile(filepath.Join(root, "examples", "bd", "assets", "scripts", "gc-beads-bd.sh"))
+	if err != nil {
+		t.Fatalf("read script: %v", err)
+	}
+	script := string(scriptBytes)
+
+	cases := map[string]bool{
+		"acme.dev":  true,
+		"acme-dev":  true,
+		"acme_dev":  true,
+		"gc":        true,
+		"a.b.c":     true,
+		"":          false,
+		"acme'dev":  false,
+		"acme`dev":  false,
+		"acme dev":  false,
+		"acme;dev":  false,
+		"acme/dev":  false,
+		"acme\"dev": false,
+	}
+
+	var harness strings.Builder
+	harness.WriteString("#!/usr/bin/env bash\nset -u\n")
+	for _, fn := range []string{"die", "valid_sql_name", "valid_beads_prefix", "valid_custom_types_value", "validate_bd_runtime_config_value"} {
+		harness.WriteString(extractShellFunction(t, script, fn))
+		harness.WriteString("\n")
+	}
+	order := make([]string, 0, len(cases))
+	for value := range cases {
+		order = append(order, value)
+		quoted := shellSingleQuote(value)
+		harness.WriteString("if valid_beads_prefix " + quoted + "; then echo ok; else echo refused; fi\n")
+	}
+	harness.WriteString("if (validate_bd_runtime_config_value issue_prefix acme.dev) 2>/dev/null; then echo ok; else echo refused; fi\n")
+	harness.WriteString("if (validate_bd_runtime_config_value issue_prefix \"acme'dev\") 2>/dev/null; then echo ok; else echo refused; fi\n")
+	harness.WriteString("if valid_sql_name acme.dev; then echo ok; else echo refused; fi\n")
+
+	harnessPath := filepath.Join(t.TempDir(), "harness.sh")
+	writeExecutable(t, harnessPath, harness.String())
+	out := runShHarness(t, harnessPath, "valid_beads_prefix", []string{"PATH=" + os.Getenv("PATH")})
+
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != len(order)+3 {
+		t.Fatalf("harness printed %d lines, want %d:\n%s", len(lines), len(order)+3, out)
+	}
+	for i, value := range order {
+		want := "refused"
+		if cases[value] {
+			want = "ok"
+		}
+		if lines[i] != want {
+			t.Errorf("issue_prefix %q: got %s, want %s", value, lines[i], want)
+		}
+	}
+	if got := lines[len(order)]; got != "ok" {
+		t.Errorf("validate_bd_runtime_config_value issue_prefix acme.dev: got %s, want ok", got)
+	}
+	if got := lines[len(order)+1]; got != "refused" {
+		t.Errorf("validate_bd_runtime_config_value issue_prefix with a quote: got %s, want refused", got)
+	}
+	if got := lines[len(order)+2]; got != "refused" {
+		t.Errorf("valid_sql_name must still refuse a dotted database name, got %s", got)
+	}
+}
+
 // customTypesHarness builds a shell program exposing
 // ensure_bd_runtime_custom_types and its dependencies, followed by body.
 func customTypesHarness(t *testing.T, body string) string {
@@ -262,7 +345,7 @@ func customTypesHarness(t *testing.T, body string) string {
 	for _, fn := range []string{
 		"die", "is_remote", "connect_host", "sleep_ms", "dolt_client", "server_sql",
 		"is_retryable_error", "server_sql_retry", "valid_sql_name",
-		"valid_custom_types_value", "validate_bd_runtime_config_value",
+		"valid_beads_prefix", "valid_custom_types_value", "validate_bd_runtime_config_value",
 		"commit_bd_runtime_config", "ensure_bd_runtime_custom_types",
 	} {
 		harness.WriteString(extractShellFunction(t, script, fn))

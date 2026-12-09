@@ -1011,7 +1011,7 @@ validate_bd_runtime_config_value() {
     [ -n "$value" ] || return 0
     case "$key" in
         issue_prefix)
-            valid_sql_name "$value" || die "invalid beads prefix: $value"
+            valid_beads_prefix "$value" || die "invalid beads prefix: $value"
             ;;
         types.custom)
             valid_custom_types_value "$value" || die "invalid custom bead types: $value"
@@ -3044,6 +3044,18 @@ valid_sql_name() {
     return 0
 }
 
+# valid_beads_prefix checks an issue prefix. A prefix reaches SQL only as a
+# single-quoted value and bd only as an argument, never as an identifier, so
+# it may also contain dots (bd accepts prefixes such as acme.dev). Database
+# names keep the stricter valid_sql_name.
+valid_beads_prefix() {
+    case "$1" in
+        "") return 1 ;;
+        *[!a-zA-Z0-9_.-]*) return 1 ;;
+    esac
+    return 0
+}
+
 is_reserved_dolt_database_name() {
     is_system_dolt_database_name "$1"
 }
@@ -4511,8 +4523,8 @@ op_init() {
     fi
 
     # Validate prefix before SQL interpolation (upstream 38f7b380).
-    if ! valid_sql_name "$prefix"; then
-        die "invalid beads prefix: $prefix (must be alphanumeric, hyphens, underscores)"
+    if ! valid_beads_prefix "$prefix"; then
+        die "invalid beads prefix: $prefix (must be alphanumeric, hyphens, underscores, dots)"
     fi
     if [ -n "$dolt_database" ]; then
         if is_reserved_dolt_database_name "$dolt_database"; then
@@ -4554,6 +4566,9 @@ op_init() {
             fi
         else
             dolt_database="$prefix"
+            if ! valid_sql_name "$dolt_database"; then
+                die "invalid dolt database name: $dolt_database (derived from prefix; pass a dolt database name made of alphanumerics, hyphens, underscores)"
+            fi
         fi
     fi
     if is_reserved_dolt_database_name "$dolt_database" && [ "$allow_reserved_existing" != true ]; then
